@@ -1,6 +1,7 @@
 package com.gamelock.helper;
 
 import android.content.ContentResolver;
+import android.content.Context;
 import android.os.Binder;
 import android.os.IBinder;
 import android.provider.Settings;
@@ -19,6 +20,20 @@ public class LockDaemon {
     private static Object svc;
     private static ContentResolver cr;
 
+    private static void log(String s) { System.out.println(s); }
+
+    // Ambil system context lewat refleksi (ActivityThread = hidden API)
+    private static ContentResolver resolver() throws Exception {
+        if (cr == null) {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object thread = at.getMethod("currentActivityThread").invoke(null);
+            if (thread == null) thread = at.getMethod("systemMain").invoke(null);
+            Context ctx = (Context) at.getMethod("getSystemContext").invoke(thread);
+            cr = ctx.getContentResolver();
+        }
+        return cr;
+    }
+
     private static Object svc() throws Exception {
         if (svc == null) {
             Class<?> sm = Class.forName("android.os.ServiceManager");
@@ -29,43 +44,24 @@ public class LockDaemon {
         return svc;
     }
 
-    private static void log(String s) { System.out.println(s); }
-
-    // ---------- crDroid 17 specific ----------
-    private static void crDroidGesture(boolean on) {
+    // Gestur: key asli crDroid 17
+    private static void crGesture(boolean on) {
         try {
-            Settings.Secure.putInt(cr, "ax_gaming_gesture_lock", on ? 1 : 0);
-            log("OK crDroidGesture " + on);
-        } catch (Throwable t) { log("ERR crDroidGesture " + t); }
+            Settings.Secure.putInt(resolver(), "ax_gaming_gesture_lock", on ? 1 : 0);
+            log("OK ax_gaming_gesture_lock=" + (on ? 1 : 0));
+        } catch (Throwable t) { log("ERR ax_gaming " + t); }
     }
 
-    private static void crDroidStatus(boolean on) {
+    // Status bar: immersive mode universal
+    private static void immersive(boolean on) {
         try {
-            // beberapa ROM crDroid juga punya setting ini
-            Settings.Secure.putInt(cr, "ax_gaming_statusbar_lock", on ? 1 : 0);
-            log("OK crDroidStatus " + on);
-        } catch (Throwable t) { log("ERR crDroidStatus " + t); }
-    }
-
-    // ---------- Immersive per-app (universal Android 12+) ----------
-    private static void immersive(String pkg, boolean on) {
-        try {
-            String cur = Settings.Global.getString(cr, "policy_control");
-            String tag = "immersive.full=" + pkg;
-            String next;
-            if (on) {
-                next = (cur == null || cur.isEmpty()) ? tag : cur + "," + tag;
-            } else {
-                if (cur == null) { log("immersive already off"); return; }
-                next = cur.replace("," + tag, "").replace(tag + ",", "")
-                          .replace(tag, "").replaceAll("^,|,$", "");
-            }
-            Settings.Global.putString(cr, "policy_control", next.isEmpty() ? "null" : next);
-            log("OK immersive " + on + " -> " + next);
+            Settings.Global.putString(resolver(), "policy_control",
+                on ? "immersive.full=*" : "null");
+            log("OK immersive=" + on);
         } catch (Throwable t) { log("ERR immersive " + t); }
     }
 
-    // ---------- Fallback legacy (Android <17 atau ROM lama) ----------
+    // Fallback legacy (di-ignore kalau ROM tidak dukung)
     private static void legacyDisable(int what, IBinder token) {
         try {
             Class.forName("com.android.internal.statusbar.IStatusBarService")
@@ -73,38 +69,18 @@ public class LockDaemon {
                 .invoke(svc(), what, token, "com.gamelock");
         } catch (Throwable ignored) {}
     }
-    private static void legacyGesture(boolean on) {
-        try {
-            Class.forName("com.android.internal.statusbar.IStatusBarService")
-                .getMethod("setBlockedGesturalNavigation", boolean.class).invoke(svc(), on);
-        } catch (Throwable ignored) {}
-    }
 
-    // ---------- Orchestration ----------
     private static void gesture(boolean on) {
-        crDroidGesture(on);
+        crGesture(on);
         legacyDisable(on ? GESTURE_FLAGS : 0, TOKEN_G);
-        legacyGesture(on);
     }
-
     private static void status(boolean on) {
-        crDroidStatus(on);
-        immersive("*", on);
+        immersive(on);
         legacyDisable(on ? DISABLE_EXPAND : 0, TOKEN_S);
     }
-
-    private static void unlockAll() {
-        gesture(false); status(false);
-    }
+    private static void unlockAll() { gesture(false); status(false); }
 
     public static void main(String[] args) {
-        try {
-            cr = android.app.ActivityThread.currentActivityThread()
-                    .getSystemContext().getContentResolver();
-        } catch (Throwable t) {
-            log("FATAL cannot get ContentResolver: " + t);
-            System.exit(1);
-        }
         log("READY");
         Runtime.getRuntime().addShutdownHook(new Thread(LockDaemon::unlockAll));
         try {
