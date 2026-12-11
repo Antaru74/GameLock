@@ -7,7 +7,13 @@ import java.io.InputStreamReader;
 
 public class LockDaemon {
     private static final int DISABLE_EXPAND = 0x00010000;
-    private static final IBinder TOKEN = new Binder();
+    private static final int DISABLE_HOME   = 0x00200000;
+    private static final int DISABLE_BACK   = 0x00400000;
+    private static final int DISABLE_RECENT = 0x02000000;
+    private static final int GESTURE_FLAGS = DISABLE_HOME | DISABLE_BACK | DISABLE_RECENT;
+
+    private static final IBinder TOKEN_G = new Binder();
+    private static final IBinder TOKEN_S = new Binder();
     private static Object svc;
 
     private static Object svc() throws Exception {
@@ -19,20 +25,25 @@ public class LockDaemon {
         }
         return svc;
     }
-    private static void gesture(boolean on) {
-        try {
-            Class.forName("com.android.internal.statusbar.IStatusBarService")
-                .getMethod("setBlockedGesturalNavigation", boolean.class).invoke(svc(), on);
-            System.out.println("OK g " + on);
-        } catch (Throwable t) { System.out.println("ERR g " + t); }
-    }
-    private static void status(boolean on) {
+
+    private static void disableFlags(int what, IBinder token) {
         try {
             Class.forName("com.android.internal.statusbar.IStatusBarService")
                 .getMethod("disable", int.class, IBinder.class, String.class)
-                .invoke(svc(), on ? DISABLE_EXPAND : 0, TOKEN, "com.gamelock");
-            System.out.println("OK s " + on);
-        } catch (Throwable t) { System.out.println("ERR s " + t); }
+                .invoke(svc(), what, token, "com.gamelock");
+            System.out.println("OK disable " + what);
+        } catch (Throwable t) { System.out.println("ERR disable " + t); }
+    }
+
+    private static void gesture(boolean on) {
+        disableFlags(on ? GESTURE_FLAGS : 0, TOKEN_G);   // universal (jalan di ROM-mu)
+        try {                                            // best-effort utk ROM baru
+            Class.forName("com.android.internal.statusbar.IStatusBarService")
+                .getMethod("setBlockedGesturalNavigation", boolean.class).invoke(svc(), on);
+        } catch (Throwable ignored) {}
+    }
+    private static void status(boolean on) {
+        disableFlags(on ? DISABLE_EXPAND : 0, TOKEN_S);
     }
     private static void unlockAll() { gesture(false); status(false); }
 
@@ -48,6 +59,8 @@ public class LockDaemon {
                     case "g0": gesture(false); break;
                     case "s1": status(true); break;
                     case "s0": status(false); break;
+                    case "a1": gesture(true); status(true); break;
+                    case "a0": unlockAll(); break;
                     case "ping": System.out.println("pong"); break;
                     case "exit": unlockAll(); System.exit(0);
                 }
